@@ -20,6 +20,7 @@ import {
   isCloudWatchAnnotationQuery,
   isCloudWatchLogsQuery,
   isCloudWatchMetricsQuery,
+  isCloudWatchPromQLQuery,
   isLogsAnomaliesQuery,
 } from './guards';
 import { CloudWatchLogsLanguageProvider } from './language/cloudwatch-logs/CloudWatchLogsLanguageProvider';
@@ -41,6 +42,7 @@ import { MetricMathCompletionItemProvider } from './language/metric-math/complet
 import { CloudWatchAnnotationQueryRunner } from './query-runner/CloudWatchAnnotationQueryRunner';
 import { CloudWatchLogsQueryRunner } from './query-runner/CloudWatchLogsQueryRunner';
 import { CloudWatchMetricsQueryRunner } from './query-runner/CloudWatchMetricsQueryRunner';
+import { CloudWatchPromQLQueryRunner } from './query-runner/CloudWatchPromQLQueryRunner';
 import { ResourcesAPI } from './resources/ResourcesAPI';
 import {
   CloudWatchAnnotationQuery,
@@ -48,6 +50,7 @@ import {
   CloudWatchLogsAnomaliesQuery,
   CloudWatchLogsQuery,
   CloudWatchMetricsQuery,
+  CloudWatchPromQLQuery,
   CloudWatchQuery,
 } from './types';
 import { CloudWatchVariableSupport } from './variables';
@@ -69,6 +72,7 @@ export class CloudWatchDatasource
 
   private metricsQueryRunner: CloudWatchMetricsQueryRunner;
   private annotationQueryRunner: CloudWatchAnnotationQueryRunner;
+  private promqlQueryRunner: CloudWatchPromQLQueryRunner;
   logsQueryRunner: CloudWatchLogsQueryRunner;
   resources: ResourcesAPI;
 
@@ -84,6 +88,7 @@ export class CloudWatchDatasource
     this.metricsQueryRunner = new CloudWatchMetricsQueryRunner(instanceSettings, templateSrv);
     this.logsQueryRunner = new CloudWatchLogsQueryRunner(instanceSettings, templateSrv);
     this.annotationQueryRunner = new CloudWatchAnnotationQueryRunner(instanceSettings, templateSrv);
+    this.promqlQueryRunner = new CloudWatchPromQLQueryRunner(instanceSettings, templateSrv);
     this.variables = new CloudWatchVariableSupport(this.resources);
     this.annotations = CloudWatchAnnotationSupport;
     // eslint-disable-next-line @typescript-eslint/no-deprecated
@@ -113,6 +118,7 @@ export class CloudWatchDatasource
     const metricsQueries: CloudWatchMetricsQuery[] = [];
     const logsAnomaliesQueries: CloudWatchLogsAnomaliesQuery[] = [];
     const annotationQueries: CloudWatchAnnotationQuery[] = [];
+    const promqlQueries: CloudWatchPromQLQuery[] = [];
 
     queries.forEach((query) => {
       if (isCloudWatchAnnotationQuery(query)) {
@@ -121,6 +127,8 @@ export class CloudWatchDatasource
         logsAnomaliesQueries.push(query);
       } else if (isCloudWatchLogsQuery(query)) {
         logQueries.push(query);
+      } else if (isCloudWatchPromQLQuery(query)) {
+        promqlQueries.push(query);
       } else {
         metricsQueries.push(query);
       }
@@ -146,6 +154,12 @@ export class CloudWatchDatasource
     if (annotationQueries.length) {
       dataQueryResponses.push(
         this.annotationQueryRunner.handleAnnotationQuery(annotationQueries, options, super.query.bind(this))
+      );
+    }
+
+    if (promqlQueries.length) {
+      dataQueryResponses.push(
+        this.promqlQueryRunner.handlePromQLQueries(promqlQueries, options, super.query.bind(this))
       );
     }
     // No valid targets, return the empty result to save a round trip.

@@ -91,7 +91,7 @@ export interface CloudWatchMetricsQuery extends common.DataQuery, MetricStat {
   sqlExpression?: string;
 }
 
-export type CloudWatchQueryMode = 'Metrics' | 'Logs' | 'Annotations';
+export type CloudWatchQueryMode = 'Metrics' | 'Logs' | 'Annotations' | 'PromQL';
 
 export enum MetricQueryType {
   Insights = 1,

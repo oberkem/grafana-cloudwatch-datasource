@@ -1,0 +1,259 @@
+package cloudwatch
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/data"
+)
+
+const queryModePromQL = "PromQL"
+
+type promQLQuery struct {
+	RefID        string `json:"refId"`
+	Expr         string `json:"expr"`
+	Range        bool   `json:"range"`
+	Instant      bool   `json:"instant"`
+	LegendFormat string `json:"legendFormat"`
+	Step         string `json:"step"`
+	Region       string `json:"region"`
+}
+
+// prometheusResponse models the JSON returned by Prometheus-compatible APIs.
+type prometheusResponse struct {
+	Status string         `json:"status"`
+	Data   prometheusData `json:"data"`
+	Error  string         `json:"error,omitempty"`
+}
+
+type prometheusData struct {
+	ResultType string             `json:"resultType"`
+	Result     []prometheusResult `json:"result"`
+}
+
+type prometheusResult struct {
+	Metric map[string]string `json:"metric"`
+	Value  []interface{}     `json:"value,omitempty"`  // instant: [timestamp, value]
+	Values [][]interface{}   `json:"values,omitempty"` // range: [[ts, val], ...]
+}
+
+func (ds *DataSource) executePromQLQuery(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	resp := backend.NewQueryDataResponse()
+
+	for _, q := range req.Queries {
+		var pq promQLQuery
+		if err := json.Unmarshal(q.JSON, &pq); err != nil {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("unmarshal PromQL query: %v", err))
+			continue
+		}
+		pq.RefID = q.RefID
+
+		result, err := ds.runPromQLQuery(ctx, pq, q.TimeRange)
+		if err != nil {
+			resp.Responses[q.RefID] = backend.ErrDataResponse(backend.StatusInternal, err.Error())
+			continue
+		}
+		resp.Responses[q.RefID] = *result
+	}
+
+	return resp, nil
+}
+
+func (ds *DataSource) runPromQLQuery(ctx context.Context, pq promQLQuery, tr backend.TimeRange) (*backend.DataResponse, error) {
+	region := pq.Region
+	if region == "" || region == "default" {
+		region = ds.Settings.Region
+	}
+
+	endpoint := ds.getPromQLEndpoint(region)
+
+	var reqURL string
+	var body url.Values
+
+	if pq.Instant {
+		reqURL = endpoint + "/api/v1/query"
+		body = url.Values{
+			"query": {pq.Expr},
+			"time":  {formatPrometheusTime(tr.To)},
+		}
+	} else {
+		reqURL = endpoint + "/api/v1/query_range"
+		step := pq.Step
+		if step == "" {
+			step = strconv.FormatInt(int64(tr.Duration().Seconds()/250), 10) + "s"
+		}
+		body = url.Values{
+			"query": {pq.Expr},
+			"start": {formatPrometheusTime(tr.From)},
+			"end":   {formatPrometheusTime(tr.To)},
+			"step":  {step},
+		}
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, strings.NewReader(body.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	httpClient, err := ds.getSignedHTTPClient(ctx, region)
+	if err != nil {
+		return nil, fmt.Errorf("create signed client: %w", err)
+	}
+
+	httpResp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("execute request: %w", err)
+	}
+	defer httpResp.Body.Close()
+
+	respBody, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+
+	if httpResp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("prometheus API returned %d: %s", httpResp.StatusCode, string(respBody))
+	}
+
+	var promResp prometheusResponse
+	if err := json.Unmarshal(respBody, &promResp); err != nil {
+		return nil, fmt.Errorf("unmarshal response: %w", err)
+	}
+
+	if promResp.Status != "success" {
+		return nil, fmt.Errorf("prometheus error: %s", promResp.Error)
+	}
+
+	frames, err := convertPromResultToFrames(promResp.Data, pq)
+	if err != nil {
+		return nil, err
+	}
+
+	return &backend.DataResponse{Frames: frames}, nil
+}
+
+func (ds *DataSource) getPromQLEndpoint(region string) string {
+	// If a custom endpoint is configured, use it directly
+	if ds.Settings.Endpoint != "" {
+		return strings.TrimRight(ds.Settings.Endpoint, "/")
+	}
+	// Default Zeus Prometheus endpoint
+	return fmt.Sprintf("https://monitoring.%s.amazonaws.com", region)
+}
+
+func (ds *DataSource) getSignedHTTPClient(ctx context.Context, region string) (*http.Client, error) {
+	cfg, err := ds.newAWSConfig(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+
+	client := &http.Client{
+		Transport: &sigV4Transport{
+			cfg:    cfg,
+			region: region,
+		},
+	}
+	return client, nil
+}
+
+func formatPrometheusTime(t time.Time) string {
+	return strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', 3, 64)
+}
+
+func convertPromResultToFrames(d prometheusData, pq promQLQuery) (data.Frames, error) {
+	var frames data.Frames
+
+	for _, result := range d.Result {
+		labels := result.Metric
+		name := formatLegend(labels, pq.LegendFormat)
+
+		if d.ResultType == "matrix" {
+			timeField := data.NewFieldFromFieldType(data.FieldTypeTime, len(result.Values))
+			timeField.Name = "Time"
+			valueField := data.NewFieldFromFieldType(data.FieldTypeNullableFloat64, len(result.Values))
+			valueField.Name = name
+			valueField.Labels = labels
+
+			for i, pair := range result.Values {
+				ts, val, err := parsePromPair(pair)
+				if err != nil {
+					return nil, err
+				}
+				timeField.Set(i, time.Unix(0, int64(ts*1e9)))
+				valueField.Set(i, val)
+			}
+
+			frame := data.NewFrame(name, timeField, valueField)
+			frame.Meta = &data.FrameMeta{PreferredVisualization: data.VisTypeGraph}
+			frames = append(frames, frame)
+		} else if d.ResultType == "vector" {
+			ts, val, err := parsePromPair(result.Value)
+			if err != nil {
+				return nil, err
+			}
+			timeField := data.NewFieldFromFieldType(data.FieldTypeTime, 1)
+			timeField.Name = "Time"
+			timeField.Set(0, time.Unix(0, int64(ts*1e9)))
+
+			valueField := data.NewFieldFromFieldType(data.FieldTypeNullableFloat64, 1)
+			valueField.Name = name
+			valueField.Labels = labels
+			valueField.Set(0, val)
+
+			frame := data.NewFrame(name, timeField, valueField)
+			frames = append(frames, frame)
+		}
+	}
+
+	return frames, nil
+}
+
+func parsePromPair(pair []interface{}) (float64, *float64, error) {
+	if len(pair) != 2 {
+		return 0, nil, fmt.Errorf("unexpected pair length: %d", len(pair))
+	}
+	ts, ok := pair[0].(float64)
+	if !ok {
+		return 0, nil, fmt.Errorf("unexpected timestamp type")
+	}
+	valStr, ok := pair[1].(string)
+	if !ok {
+		return 0, nil, fmt.Errorf("unexpected value type")
+	}
+	if valStr == "NaN" || valStr == "+Inf" || valStr == "-Inf" {
+		return ts, nil, nil
+	}
+	val, err := strconv.ParseFloat(valStr, 64)
+	if err != nil {
+		return 0, nil, fmt.Errorf("parse value %q: %w", valStr, err)
+	}
+	return ts, &val, nil
+}
+
+func formatLegend(labels map[string]string, legendFormat string) string {
+	if legendFormat == "" || legendFormat == "{{}}"{
+		// Build default: {label1="val1", label2="val2"}
+		if len(labels) == 0 {
+			return "{}"
+		}
+		parts := make([]string, 0, len(labels))
+		for k, v := range labels {
+			parts = append(parts, fmt.Sprintf(`%s="%s"`, k, v))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	}
+	result := legendFormat
+	for k, v := range labels {
+		result = strings.ReplaceAll(result, "{{"+k+"}}", v)
+	}
+	return result
+}

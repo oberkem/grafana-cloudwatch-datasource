@@ -11,10 +11,23 @@ export type CloudWatchQuery =
   | raw.CloudWatchLogsQuery
   | raw.CloudWatchAnnotationQuery
   | raw.CloudWatchLogsAnomaliesQuery
+  | CloudWatchPromQLQuery
   | CloudWatchDefaultQuery;
 
 // We want to allow setting defaults for both Logs and Metrics queries
 export type CloudWatchDefaultQuery = Omit<raw.CloudWatchLogsQuery, 'queryMode'> & raw.CloudWatchMetricsQuery;
+
+export interface CloudWatchPromQLQuery {
+  refId: string;
+  queryMode: 'PromQL';
+  region: string;
+  expr: string;
+  range?: boolean;
+  instant?: boolean;
+  legendFormat?: string;
+  step?: string;
+  hide?: boolean;
+}
 
 export interface MultiFilters {
   [key: string]: string[];

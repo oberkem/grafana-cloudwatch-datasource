@@ -175,6 +175,10 @@ func (ds *DataSource) QueryData(ctx context.Context, req *backend.QueryDataReque
 		return executeLogAnomaliesQuery(ctx, ds, req)
 	}
 
+	if queryMode == queryModePromQL {
+		return ds.executePromQLQuery(ctx, req)
+	}
+
 	var result *backend.QueryDataResponse
 	switch model.Type {
 	case annotationQuery:

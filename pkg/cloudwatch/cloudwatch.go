@@ -177,6 +177,7 @@ func (ds *DataSource) QueryData(ctx context.Context, req *backend.QueryDataReque
 	}
 
 	// MetricQueryType 2 = PromQL
+	ds.logger.Debug("QueryData routing", "metricQueryType", model.MetricQueryType, "queryMode", queryMode, "type", model.Type)
 	if model.MetricQueryType == 2 {
 		return ds.executePromQLQuery(ctx, req)
 	}

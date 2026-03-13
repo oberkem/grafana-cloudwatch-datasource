@@ -118,6 +118,8 @@ func (ds *DataSource) runPromQLQuery(ctx context.Context, pq promQLQuery, tr bac
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 
+	ds.logger.Debug("PromQL query response", "status", httpResp.StatusCode, "bodyLen", len(respBody), "url", reqURL)
+
 	if httpResp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("prometheus API returned %d: %s", httpResp.StatusCode, string(respBody))
 	}
@@ -145,7 +147,7 @@ func (ds *DataSource) getPromQLEndpoint(region string) string {
 		return strings.TrimRight(ds.Settings.Endpoint, "/")
 	}
 	// Default Zeus Prometheus endpoint
-	return fmt.Sprintf("https://granite.%s.amazonaws.com", region)
+	return fmt.Sprintf("https://granite.%s.api.aws", region)
 }
 
 func (ds *DataSource) getSignedHTTPClient(ctx context.Context, region string) (*http.Client, error) {

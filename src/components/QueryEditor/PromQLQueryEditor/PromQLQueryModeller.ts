@@ -201,7 +201,11 @@ class PromQLQueryModeller extends QueryModellerBase {
   renderBinaryQueries(_qs: string, _bq?: Array<VisualQueryBinary<VisualQuery>>): string { return ''; }
 
   renderLabels(labels: QueryBuilderLabelFilter[]): string {
-    const parts = labels.filter(l => l.label && l.value).map(l => `${l.label}${l.op}"${l.value}"`);
+    const needsQuote = (name: string) => !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name);
+    const parts = labels.filter(l => l.label && l.value).map(l => {
+      const name = needsQuote(l.label) ? `"${l.label}"` : l.label;
+      return `${name}${l.op}"${l.value}"`;
+    });
     return parts.length > 0 ? `{${parts.join(', ')}}` : '';
   }
 

@@ -144,56 +144,89 @@ func (ds *DataSource) CallResource(ctx context.Context, req *backend.CallResourc
 
 func (ds *DataSource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	ctx = instrumentContext(ctx, string(backend.EndpointQueryData), req.PluginContext)
-	q := req.Queries[0]
-	var model DataQueryJson
-	err := json.Unmarshal(q.JSON, &model)
-	if err != nil {
-		return nil, err
+
+	// Split PromQL queries from other queries so they don't get sent to GetMetricData
+	var promqlQueries, otherQueries []backend.DataQuery
+	for _, q := range req.Queries {
+		var m DataQueryJson
+		if err := json.Unmarshal(q.JSON, &m); err == nil && m.MetricQueryType == 2 {
+			promqlQueries = append(promqlQueries, q)
+		} else {
+			otherQueries = append(otherQueries, q)
+		}
 	}
 
-	_, fromAlert := req.Headers[headerFromAlert]
-	fromExpression := req.GetHTTPHeader(headerFromExpression) != ""
-	// Public dashboard queries execute like alert queries, i.e. they execute on the backend, therefore, we need to handle them synchronously.
-	// Since `model.Type` is set during execution on the frontend by the query runner and isn't saved with the query, we are checking here is
-	// missing the `model.Type` property and if it is a log query in order to determine if it is a public dashboard query.
-	queryMode := ""
-	if model.QueryMode != "" {
-		queryMode = string(model.QueryMode)
+	resp := backend.NewQueryDataResponse()
+
+	// Handle PromQL queries
+	if len(promqlQueries) > 0 {
+		promqlReq := &backend.QueryDataRequest{
+			PluginContext: req.PluginContext,
+			Headers:      req.Headers,
+			Queries:      promqlQueries,
+		}
+		promqlResp, err := ds.executePromQLQuery(ctx, promqlReq)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range promqlResp.Responses {
+			resp.Responses[k] = v
+		}
 	}
 
-	fromPublicDashboard := model.Type == ""
+	// Handle remaining queries via original routing
+	if len(otherQueries) > 0 {
+		otherReq := &backend.QueryDataRequest{
+			PluginContext: req.PluginContext,
+			Headers:      req.Headers,
+			Queries:      otherQueries,
+		}
+		q := otherQueries[0]
+		var model DataQueryJson
+		err := json.Unmarshal(q.JSON, &model)
+		if err != nil {
+			return nil, err
+		}
 
-	isLogInsightsQuery := queryMode == queryModeLogs && (model.LogsMode == "" || model.LogsMode == dataquery.LogsModeInsights)
+		_, fromAlert := req.Headers[headerFromAlert]
+		fromExpression := req.GetHTTPHeader(headerFromExpression) != ""
+		queryMode := ""
+		if model.QueryMode != "" {
+			queryMode = string(model.QueryMode)
+		}
+		fromPublicDashboard := model.Type == ""
+		isLogInsightsQuery := queryMode == queryModeLogs && (model.LogsMode == "" || model.LogsMode == dataquery.LogsModeInsights)
+		isSyncLogQuery := isLogInsightsQuery && ((fromAlert || fromExpression) || fromPublicDashboard)
 
-	isSyncLogQuery := isLogInsightsQuery && ((fromAlert || fromExpression) || fromPublicDashboard)
-
-	if isSyncLogQuery {
-		return executeSyncLogQuery(ctx, ds, req)
+		var result *backend.QueryDataResponse
+		if isSyncLogQuery {
+			result, err = executeSyncLogQuery(ctx, ds, otherReq)
+		} else if model.QueryMode == dataquery.CloudWatchQueryModeLogs && model.LogsMode == dataquery.LogsModeAnomalies {
+			result, err = executeLogAnomaliesQuery(ctx, ds, otherReq)
+		} else {
+			ds.logger.Debug("QueryData routing", "metricQueryType", model.MetricQueryType, "queryMode", queryMode, "type", model.Type)
+			switch model.Type {
+			case annotationQuery:
+				result, err = ds.executeAnnotationQuery(ctx, model, q)
+			case logAction:
+				result, err = ds.executeLogActions(ctx, otherReq)
+			case timeSeriesQuery:
+				fallthrough
+			default:
+				result, err = ds.executeTimeSeriesQuery(ctx, otherReq)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if result != nil {
+			for k, v := range result.Responses {
+				resp.Responses[k] = v
+			}
+		}
 	}
 
-	isLogsAnomaliesQuery := model.QueryMode == dataquery.CloudWatchQueryModeLogs && model.LogsMode == dataquery.LogsModeAnomalies
-	if isLogsAnomaliesQuery {
-		return executeLogAnomaliesQuery(ctx, ds, req)
-	}
-
-	// MetricQueryType 2 = PromQL
-	ds.logger.Debug("QueryData routing", "metricQueryType", model.MetricQueryType, "queryMode", queryMode, "type", model.Type)
-	if model.MetricQueryType == 2 {
-		return ds.executePromQLQuery(ctx, req)
-	}
-	var result *backend.QueryDataResponse
-	switch model.Type {
-	case annotationQuery:
-		result, err = ds.executeAnnotationQuery(ctx, model, q)
-	case logAction:
-		result, err = ds.executeLogActions(ctx, req)
-	case timeSeriesQuery:
-		fallthrough
-	default:
-		result, err = ds.executeTimeSeriesQuery(ctx, req)
-	}
-
-	return result, err
+	return resp, nil
 }
 
 func (ds *DataSource) CheckHealth(ctx context.Context, req *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {

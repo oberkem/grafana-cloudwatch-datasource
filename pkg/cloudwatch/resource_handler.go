@@ -35,6 +35,14 @@ func (ds *DataSource) newResourceMux() *http.ServeMux {
 	// remove this once AWS's Cross Account Observability is supported in GovCloud
 	mux.HandleFunc("/legacy-log-groups", ds.handleResourceReq(ds.handleGetLogGroups))
 
+	// Catch-all for Prometheus-compatible API paths that OperationList/LabelFilters may call.
+	// Return empty valid JSON so the UI components degrade gracefully.
+	mux.HandleFunc("/api/", func(rw http.ResponseWriter, req *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(http.StatusOK)
+		rw.Write([]byte(`{"status":"success","data":[]}`))
+	})
+
 	return mux
 }
 

@@ -10,4 +10,4 @@ services:
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
       # Allow unsigned plugin
-      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: grafana-cloudwatch-datasource
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: grafana-cloudwatch-zeus-datasource

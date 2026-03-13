@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
   "type": "datasource",
   "name": "CloudWatch",
-  "id": "cloudwatch",
+  "id": "grafana-cloudwatch-zeus-datasource",
   "category": "cloud",
   "metrics": true,
   "logs": true,
@@ -65,6 +65,6 @@
     "updated": "%TODAY%"
   },
   "dependencies": {
-    "grafanaDependency": ">=11.6.11 <12 || >=12.0.10 <12.1 || >=12.1.7 <12.2 || >=12.2.5"
+    "grafanaDependency": ">=10.0.0"
   }
 }

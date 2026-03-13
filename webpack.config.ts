@@ -1,48 +1,40 @@
 import type { Configuration } from 'webpack';
-import { merge } from 'webpack-merge';
 import grafanaConfig from './.config/webpack/webpack.config';
-import path from 'path';
-import { SOURCE_DIR } from './.config/webpack/constants';
 
 const config = async (env): Promise<Configuration> => {
   const baseConfig = await grafanaConfig(env);
 
-  return merge(baseConfig, {
-    module: {
-      ...baseConfig.module,
-      rules: [
-        ...(baseConfig.module?.rules || []),
-        {
-          exclude: /(node_modules)/,
-          test: /\.[tj]sx?$/,
-          use: {
-            loader: 'swc-loader',
-            options: {
-              jsc: {
-                baseUrl: path.resolve(process.cwd(), SOURCE_DIR),
-                target: 'es2015',
-                loose: false,
-                parser: {
-                  syntax: 'typescript',
-                  tsx: true,
-                  decorators: false,
-                  dynamicImport: true,
-                },
-                transform: {
-                  react: {
-                    runtime: 'automatic',
-                  },
-                },
-              },
-            },
-          },
-        },
-      ],
-    },
+  // Grafana 11.5.3 does NOT register react/jsx-runtime as a SystemJS module.
+  // Remove it from externals so webpack bundles it inline.
+  if (Array.isArray(baseConfig.externals)) {
+    baseConfig.externals = baseConfig.externals.filter(
+      (ext) => ext !== 'react/jsx-runtime' && ext !== 'react/jsx-dev-runtime'
+    );
+  }
+
+  // Ensure SWC uses automatic JSX runtime so files don't need `import React`.
+  for (const rule of baseConfig.module?.rules || []) {
+    if (typeof rule === 'object' && rule !== null && 'use' in rule) {
+      const use = rule.use as any;
+      if (use?.loader === 'swc-loader') {
+        use.options = use.options || {};
+        use.options.jsc = use.options.jsc || {};
+        use.options.jsc.transform = use.options.jsc.transform || {};
+        use.options.jsc.transform.react = {
+          ...use.options.jsc.transform.react,
+          runtime: 'automatic',
+        };
+      }
+    }
+  }
+
+  return {
+    ...baseConfig,
     output: {
+      ...baseConfig.output,
       asyncChunks: true,
     },
-  });
+  };
 };
 
 export default config;

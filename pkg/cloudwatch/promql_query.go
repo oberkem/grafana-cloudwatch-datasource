@@ -15,16 +15,14 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 )
 
-const queryModePromQL = "PromQL"
-
 type promQLQuery struct {
-	RefID        string `json:"refId"`
-	Expr         string `json:"expr"`
-	Range        bool   `json:"range"`
-	Instant      bool   `json:"instant"`
-	LegendFormat string `json:"legendFormat"`
-	Step         string `json:"step"`
-	Region       string `json:"region"`
+	RefID              string `json:"refId"`
+	PromqlExpression   string `json:"promqlExpression"`
+	PromqlRange        bool   `json:"promqlRange"`
+	PromqlInstant      bool   `json:"promqlInstant"`
+	PromqlLegendFormat string `json:"promqlLegendFormat"`
+	PromqlStep         string `json:"promqlStep"`
+	Region             string `json:"region"`
 }
 
 // prometheusResponse models the JSON returned by Prometheus-compatible APIs.
@@ -78,20 +76,20 @@ func (ds *DataSource) runPromQLQuery(ctx context.Context, pq promQLQuery, tr bac
 	var reqURL string
 	var body url.Values
 
-	if pq.Instant {
+	if pq.PromqlInstant {
 		reqURL = endpoint + "/api/v1/query"
 		body = url.Values{
-			"query": {pq.Expr},
+			"query": {pq.PromqlExpression},
 			"time":  {formatPrometheusTime(tr.To)},
 		}
 	} else {
 		reqURL = endpoint + "/api/v1/query_range"
-		step := pq.Step
+		step := pq.PromqlStep
 		if step == "" {
 			step = strconv.FormatInt(int64(tr.Duration().Seconds()/250), 10) + "s"
 		}
 		body = url.Values{
-			"query": {pq.Expr},
+			"query": {pq.PromqlExpression},
 			"start": {formatPrometheusTime(tr.From)},
 			"end":   {formatPrometheusTime(tr.To)},
 			"step":  {step},
@@ -174,7 +172,7 @@ func convertPromResultToFrames(d prometheusData, pq promQLQuery) (data.Frames, e
 
 	for _, result := range d.Result {
 		labels := result.Metric
-		name := formatLegend(labels, pq.LegendFormat)
+		name := formatLegend(labels, pq.PromqlLegendFormat)
 
 		if d.ResultType == "matrix" {
 			timeField := data.NewFieldFromFieldType(data.FieldTypeTime, len(result.Values))

@@ -47,8 +47,9 @@ const (
 
 type DataQueryJson struct {
 	dataquery.CloudWatchAnnotationQuery
-	Type     string             `json:"type,omitempty"`
-	LogsMode dataquery.LogsMode `json:"logsMode,omitempty"`
+	Type            string             `json:"type,omitempty"`
+	LogsMode        dataquery.LogsMode `json:"logsMode,omitempty"`
+	MetricQueryType int                `json:"metricQueryType,omitempty"`
 }
 
 type DataSource struct {
@@ -175,10 +176,10 @@ func (ds *DataSource) QueryData(ctx context.Context, req *backend.QueryDataReque
 		return executeLogAnomaliesQuery(ctx, ds, req)
 	}
 
-	if queryMode == queryModePromQL {
+	// MetricQueryType 2 = PromQL
+	if model.MetricQueryType == 2 {
 		return ds.executePromQLQuery(ctx, req)
 	}
-
 	var result *backend.QueryDataResponse
 	switch model.Type {
 	case annotationQuery:

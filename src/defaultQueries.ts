@@ -2,7 +2,6 @@ import {
   CloudWatchAnnotationQuery,
   CloudWatchLogsQuery,
   CloudWatchMetricsQuery,
-  CloudWatchPromQLQuery,
   LogGroup,
   LogsQueryLanguage,
   MetricEditorMode,
@@ -52,16 +51,6 @@ export const getDefaultLogsQuery = (
   logGroups: defaultLogGroups ?? [],
   queryLanguage: LogsQueryLanguage.CWLI,
 });
-
-export const DEFAULT_PROMQL_QUERY: Omit<CloudWatchPromQLQuery, 'refId'> = {
-  queryMode: 'PromQL',
-  expr: '',
-  region: 'default',
-  range: true,
-  instant: false,
-  legendFormat: '',
-  step: '',
-};
 
 export const DEFAULT_VARIABLE_QUERY: Partial<VariableQuery> = {
   queryType: VariableQueryType.Regions,

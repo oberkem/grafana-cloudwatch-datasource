@@ -17,7 +17,6 @@ export interface Props extends QueryEditorProps<CloudWatchDatasource, CloudWatch
 const apiModes: Array<SelectableValue<CloudWatchQueryMode>> = [
   { label: 'CloudWatch Metrics', value: 'Metrics' },
   { label: 'CloudWatch Logs', value: 'Logs' },
-  { label: 'PromQL', value: 'PromQL' },
 ];
 
 const QueryHeader = ({

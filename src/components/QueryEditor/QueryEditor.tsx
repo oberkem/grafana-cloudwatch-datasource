@@ -3,12 +3,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { QueryEditorProps } from '@grafana/data';
 
 import { CloudWatchDatasource } from '../../datasource';
-import { isCloudWatchLogsQuery, isCloudWatchMetricsQuery, isCloudWatchPromQLQuery } from '../../guards';
+import { isCloudWatchLogsQuery, isCloudWatchMetricsQuery } from '../../guards';
 import { CloudWatchJsonData, CloudWatchQuery } from '../../types';
 
 import LogsQueryEditor from './LogsQueryEditor/LogsQueryEditor';
 import { MetricsQueryEditor } from './MetricsQueryEditor/MetricsQueryEditor';
-import { PromQLQueryEditor } from './PromQLQueryEditor/PromQLQueryEditor';
 import QueryHeader from './QueryHeader';
 import useMigratedQuery from 'migrations/useMigratedQuery';
 
@@ -58,12 +57,6 @@ export const QueryEditor = (props: Props) => {
           query={migratedQuery}
           onChange={onChangeInternal}
           extraHeaderElementLeft={setExtraHeaderElementLeft}
-        />
-      )}
-      {isCloudWatchPromQLQuery(migratedQuery) && (
-        <PromQLQueryEditor
-          query={migratedQuery}
-          onChange={onChangeInternal}
         />
       )}
     </>

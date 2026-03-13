@@ -89,13 +89,42 @@ export interface CloudWatchMetricsQuery extends common.DataQuery, MetricStat {
    * When the metric query type is set to `Insights`, this field is used to specify the query string.
    */
   sqlExpression?: string;
+  /**
+   * When the metric query type is set to `PromQL`, this field contains the PromQL expression.
+   */
+  promqlExpression?: string;
+  /**
+   * Whether to execute a range query (PromQL)
+   */
+  promqlRange?: boolean;
+  /**
+   * Whether to execute an instant query (PromQL)
+   */
+  promqlInstant?: boolean;
+  /**
+   * Legend format for PromQL results using {{label}} syntax
+   */
+  promqlLegendFormat?: string;
+  /**
+   * Query resolution step width for PromQL (e.g. 15s, 1m)
+   */
+  promqlStep?: string;
+  /**
+   * Result format for PromQL queries (timeseries, table, heatmap)
+   */
+  promqlFormat?: string;
+  /**
+   * Visual query builder state for PromQL
+   */
+  promqlVisualQuery?: Record<string, unknown>;
 }
 
-export type CloudWatchQueryMode = 'Metrics' | 'Logs' | 'Annotations' | 'PromQL';
+export type CloudWatchQueryMode = 'Metrics' | 'Logs' | 'Annotations';
 
 export enum MetricQueryType {
-  Insights = 1,
   Search = 0,
+  Insights = 1,
+  PromQL = 2,
 }
 
 export enum MetricEditorMode {

@@ -1,5 +1,5 @@
 import { css } from '@emotion/css';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { DataSourceApi, GrafanaTheme2, SelectableValue } from '@grafana/data';
 import {
@@ -14,10 +14,25 @@ import {
   VisualQuery,
 } from '@grafana/experimental';
 import { AccessoryButton, EditorList, InputGroup } from '@grafana/plugin-ui';
-import { AutoSizeInput, CodeEditor, Input, RadioButtonGroup, Select, useStyles2 } from '@grafana/ui';
+import { AutoSizeInput, CodeEditor, RadioButtonGroup, Select, useStyles2 } from '@grafana/ui';
+
+import { getBackendSrv } from '@grafana/runtime';
 
 import { CloudWatchMetricsQuery, MetricEditorMode } from '../../../types';
 import { promqlModeller } from './PromQLQueryModeller';
+
+// Fetch JSON from the plugin's resource API, proxied to Zeus Prometheus endpoint
+async function fetchPromResource(datasource: DataSourceApi | undefined, path: string): Promise<any> {
+  if (!datasource) { return []; }
+  const uid = (datasource as any).uid || (datasource as any).instanceSettings?.uid;
+  if (!uid) { return []; }
+  try {
+    const json = await getBackendSrv().get(`/api/datasources/uid/${uid}/resources${path}`);
+    return json?.data ?? [];
+  } catch {
+    return [];
+  }
+}
 
 const promqlGrammar = {
   comment: { pattern: /#.*/ },
@@ -77,17 +92,48 @@ function parseToVisual(expr: string): PromVisualQuery {
 }
 
 function renderLabelFilter(
-  item: Partial<QueryBuilderLabelFilter>,
-  onChange: (item: QueryBuilderLabelFilter) => void,
-  onDelete: () => void
+  labelNames: Array<SelectableValue<string>>,
+  loadLabelValues: (label: string) => Promise<Array<SelectableValue<string>>>,
 ) {
+  return function LabelFilterRow(
+    item: Partial<QueryBuilderLabelFilter>,
+    onChange: (item: QueryBuilderLabelFilter) => void,
+    onDelete: () => void
+  ) {
+    return (
+      <LabelFilterItem item={item} onChange={onChange} onDelete={onDelete} labelNames={labelNames} loadLabelValues={loadLabelValues} />
+    );
+  };
+}
+
+function LabelFilterItem({ item, onChange, onDelete, labelNames, loadLabelValues }: {
+  item: Partial<QueryBuilderLabelFilter>;
+  onChange: (item: QueryBuilderLabelFilter) => void;
+  onDelete: () => void;
+  labelNames: Array<SelectableValue<string>>;
+  loadLabelValues: (label: string) => Promise<Array<SelectableValue<string>>>;
+}) {
+  const [valueOptions, setValueOptions] = useState<Array<SelectableValue<string>>>([]);
+  const [loadingValues, setLoadingValues] = useState(false);
+
+  const onOpenValues = useCallback(async () => {
+    if (!item.label) { return; }
+    setLoadingValues(true);
+    const opts = await loadLabelValues(item.label);
+    setValueOptions(opts);
+    setLoadingValues(false);
+  }, [item.label, loadLabelValues]);
+
   return (
     <InputGroup>
-      <Input
-        placeholder="label"
-        value={item.label ?? ''}
-        onChange={(e) => onChange({ label: e.currentTarget.value, op: item.op ?? '=', value: item.value ?? '' })}
-        width={12}
+      <Select
+        value={item.label ? { label: item.label, value: item.label } : null}
+        options={labelNames}
+        allowCustomValue
+        onChange={(v) => onChange({ label: v.value ?? '', op: item.op ?? '=', value: item.value ?? '' })}
+        onCreateOption={(v) => onChange({ label: v, op: item.op ?? '=', value: item.value ?? '' })}
+        placeholder="Select label"
+        width={16}
       />
       <Select
         value={OPERATOR_OPTIONS.find((o) => o.value === (item.op ?? '='))}
@@ -95,11 +141,16 @@ function renderLabelFilter(
         onChange={(v) => onChange({ label: item.label ?? '', op: v.value ?? '=', value: item.value ?? '' })}
         width={7}
       />
-      <Input
-        placeholder="value"
-        value={item.value ?? ''}
-        onChange={(e) => onChange({ label: item.label ?? '', op: item.op ?? '=', value: e.currentTarget.value })}
-        width={12}
+      <Select
+        value={item.value ? { label: item.value, value: item.value } : null}
+        options={valueOptions}
+        allowCustomValue
+        isLoading={loadingValues}
+        onOpenMenu={onOpenValues}
+        onChange={(v) => onChange({ label: item.label ?? '', op: item.op ?? '=', value: v.value ?? '' })}
+        onCreateOption={(v) => onChange({ label: item.label ?? '', op: item.op ?? '=', value: v })}
+        placeholder="Select value"
+        width={16}
       />
       <AccessoryButton aria-label="remove" icon="times" variant="secondary" onClick={onDelete} />
     </InputGroup>
@@ -109,6 +160,23 @@ function renderLabelFilter(
 // ---- Builder Mode ----
 const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
   const styles = useStyles2(getBuilderStyles);
+  const [metricOptions, setMetricOptions] = useState<Array<SelectableValue<string>>>([]);
+  const [labelNames, setLabelNames] = useState<Array<SelectableValue<string>>>([]);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+
+  useEffect(() => {
+    fetchPromResource(datasource, '/api/v1/label/__name__/values').then((names: string[]) => {
+      setMetricOptions((names || []).map((n) => ({ label: n, value: n })));
+    });
+    fetchPromResource(datasource, '/api/v1/labels').then((names: string[]) => {
+      setLabelNames((names || []).filter((n) => n !== '__name__').map((n) => ({ label: n, value: n })));
+    });
+  }, [datasource]);
+
+  const loadLabelValues = useCallback(async (label: string): Promise<Array<SelectableValue<string>>> => {
+    const values: string[] = await fetchPromResource(datasource, `/api/v1/label/${encodeURIComponent(label)}/values`);
+    return (values || []).map((v) => ({ label: v, value: v }));
+  }, [datasource]);
 
   const visualQuery = useMemo<PromVisualQuery>(() => {
     if (query.promqlVisualQuery) {
@@ -150,12 +218,22 @@ const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
         <EditorField label="Metric">
           <Select
             value={visualQuery.metric ? { label: visualQuery.metric, value: visualQuery.metric } : null}
-            options={visualQuery.metric ? [{ label: visualQuery.metric, value: visualQuery.metric }] : []}
+            options={metricOptions}
             onChange={(v) => updateQuery({ ...visualQuery, metric: v?.value || '' })}
             allowCustomValue
             placeholder="Select metric"
             width={25}
             isClearable
+            isLoading={loadingMetrics}
+            onOpenMenu={() => {
+              if (metricOptions.length === 0) {
+                setLoadingMetrics(true);
+                fetchPromResource(datasource, '/api/v1/label/__name__/values').then((names: string[]) => {
+                  setMetricOptions((names || []).map((n) => ({ label: n, value: n })));
+                  setLoadingMetrics(false);
+                });
+              }
+            }}
             onCreateOption={(v) => updateQuery({ ...visualQuery, metric: v })}
             formatCreateLabel={(v) => `Use: ${v}`}
           />
@@ -164,7 +242,7 @@ const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
           <EditorList
             items={visualQuery.labels}
             onChange={onLabelsChange}
-            renderItem={renderLabelFilter}
+            renderItem={renderLabelFilter(labelNames, loadLabelValues)}
           />
         </EditorField>
       </EditorRow>

@@ -145,7 +145,7 @@ func (ds *DataSource) getPromQLEndpoint(region string) string {
 		return strings.TrimRight(ds.Settings.Endpoint, "/")
 	}
 	// Default Zeus Prometheus endpoint
-	return fmt.Sprintf("https://monitoring.%s.amazonaws.com", region)
+	return fmt.Sprintf("https://granite.%s.amazonaws.com", region)
 }
 
 func (ds *DataSource) getSignedHTTPClient(ctx context.Context, region string) (*http.Client, error) {
@@ -254,4 +254,63 @@ func formatLegend(labels map[string]string, legendFormat string) string {
 		result = strings.ReplaceAll(result, "{{"+k+"}}", v)
 	}
 	return result
+}
+
+// handlePromAPIProxy forwards /api/v1/* resource requests to the Zeus Prometheus endpoint.
+// Paths like /api/v1/labels, /api/v1/label/__name__/values, /api/v1/metadata are proxied
+// with SigV4 signing. Unknown or failing paths return empty valid Prometheus responses.
+func (ds *DataSource) handlePromAPIProxy(rw http.ResponseWriter, req *http.Request) {
+	region := req.URL.Query().Get("region")
+	if region == "" || region == "default" {
+		region = ds.Settings.Region
+	}
+
+	endpoint := ds.getPromQLEndpoint(region)
+	targetURL := endpoint + req.URL.Path
+	if req.URL.RawQuery != "" {
+		targetURL += "?" + req.URL.RawQuery
+	}
+
+	ds.logger.Debug("PromAPI proxy", "path", req.URL.Path, "targetURL", targetURL, "region", region)
+
+	proxyReq, err := http.NewRequestWithContext(req.Context(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		ds.logger.Error("PromAPI proxy: create request failed", "error", err)
+		writePromEmpty(rw)
+		return
+	}
+
+	client, err := ds.getSignedHTTPClient(req.Context(), region)
+	if err != nil {
+		ds.logger.Error("PromAPI proxy: signed client failed", "error", err)
+		writePromEmpty(rw)
+		return
+	}
+
+	resp, err := client.Do(proxyReq)
+	if err != nil {
+		ds.logger.Error("PromAPI proxy: request failed", "error", err)
+		writePromEmpty(rw)
+		return
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusOK {
+		ds.logger.Error("PromAPI proxy: upstream error", "status", resp.StatusCode, "body", string(body))
+		writePromEmpty(rw)
+		return
+	}
+
+	ds.logger.Debug("PromAPI proxy: success", "path", req.URL.Path, "bodyLen", len(body))
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(http.StatusOK)
+	rw.Write(body)
+}
+
+func writePromEmpty(rw http.ResponseWriter) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(http.StatusOK)
+	rw.Write([]byte(`{"status":"success","data":[]}`))
 }

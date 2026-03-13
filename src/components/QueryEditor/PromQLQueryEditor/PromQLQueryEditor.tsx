@@ -1,6 +1,6 @@
 import { css } from '@emotion/css';
 import type * as monacoType from 'monaco-editor/esm/vs/editor/editor.api';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DataSourceApi, GrafanaTheme2, SelectableValue } from '@grafana/data';
 import {
@@ -16,15 +16,15 @@ import {
 } from '@grafana/experimental';
 import { AccessoryButton, EditorList, InputGroup } from '@grafana/plugin-ui';
 import { getBackendSrv } from '@grafana/runtime';
-import { AutoSizeInput, CodeEditor, Monaco, RadioButtonGroup, Select, useStyles2 } from '@grafana/ui';
+import { AutoSizeInput, CodeEditor, Icon, Monaco, RadioButtonGroup, Select, useStyles2 } from '@grafana/ui';
 
 import promqlLanguageDefinition from '../../../language/promql/definition';
 import { PromQLCompletionItemProvider } from '../../../language/promql/completionItemProvider';
 import { registerLanguage } from '../../../language/monarch/register';
 import { CloudWatchMetricsQuery, MetricEditorMode } from '../../../types';
+import { MetricsBrowser } from './MetricsBrowser';
 import { promqlModeller } from './PromQLQueryModeller';
 
-// Fetch JSON from the plugin's resource API, proxied to Zeus Prometheus endpoint
 async function fetchPromResource(datasource: DataSourceApi | undefined, path: string): Promise<any> {
   if (!datasource) { return []; }
   const uid = (datasource as any).uid || (datasource as any).instanceSettings?.uid;
@@ -81,11 +81,27 @@ interface PromVisualQuery extends VisualQuery {
 function parseToVisual(expr: string): PromVisualQuery {
   const defaults: PromVisualQuery = { metric: '', labels: [], operations: [] };
   if (!expr) { return defaults; }
+  // Handle {__name__="metric.name", ...} syntax (no metric prefix)
+  const braceOnly = expr.trim().match(/^\{([^}]*)\}$/);
+  if (braceOnly) {
+    const labels: QueryBuilderLabelFilter[] = [];
+    const re = /(?:"([^"]+)"|([a-zA-Z_][a-zA-Z0-9_.]*))\s*(=~|!~|!=|=)\s*"([^"]*)"/g;
+    let match;
+    let metric = '';
+    while ((match = re.exec(braceOnly[1])) !== null) {
+      const name = match[1] || match[2];
+      if (name === '__name__' && match[3] === '=') {
+        metric = match[4];
+      } else {
+        labels.push({ label: name, op: match[3], value: match[4] });
+      }
+    }
+    return { metric, labels, operations: [] };
+  }
   const m = expr.trim().match(/^([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(\{[^}]*\})?/);
   if (!m) { return defaults; }
   const labels: QueryBuilderLabelFilter[] = [];
   if (m[2]) {
-    // Support both plain and quoted label names
     const re = /(?:"([^"]+)"|([a-zA-Z_][a-zA-Z0-9_.]*))\s*(=~|!~|!=|=)\s*"([^"]*)"/g;
     let match;
     while ((match = re.exec(m[2])) !== null) {
@@ -104,9 +120,7 @@ function renderLabelFilter(
     onChange: (item: QueryBuilderLabelFilter) => void,
     onDelete: () => void
   ) {
-    return (
-      <LabelFilterItem item={item} onChange={onChange} onDelete={onDelete} labelNames={labelNames} loadLabelValues={loadLabelValues} />
-    );
+    return <LabelFilterItem item={item} onChange={onChange} onDelete={onDelete} labelNames={labelNames} loadLabelValues={loadLabelValues} />;
   };
 }
 
@@ -130,32 +144,17 @@ function LabelFilterItem({ item, onChange, onDelete, labelNames, loadLabelValues
 
   return (
     <InputGroup>
-      <Select
-        value={item.label ? { label: item.label, value: item.label } : null}
-        options={labelNames}
-        allowCustomValue
+      <Select value={item.label ? { label: item.label, value: item.label } : null} options={labelNames} allowCustomValue
         onChange={(v) => onChange({ label: v.value ?? '', op: item.op ?? '=', value: item.value ?? '' })}
         onCreateOption={(v) => onChange({ label: v, op: item.op ?? '=', value: item.value ?? '' })}
-        placeholder="Select label"
-        width={16}
-      />
-      <Select
-        value={OPERATOR_OPTIONS.find((o) => o.value === (item.op ?? '='))}
-        options={OPERATOR_OPTIONS}
-        onChange={(v) => onChange({ label: item.label ?? '', op: v.value ?? '=', value: item.value ?? '' })}
-        width={7}
-      />
-      <Select
-        value={item.value ? { label: item.value, value: item.value } : null}
-        options={valueOptions}
-        allowCustomValue
-        isLoading={loadingValues}
-        onOpenMenu={onOpenValues}
+        placeholder="Select label" width={16} />
+      <Select value={OPERATOR_OPTIONS.find((o) => o.value === (item.op ?? '='))} options={OPERATOR_OPTIONS}
+        onChange={(v) => onChange({ label: item.label ?? '', op: v.value ?? '=', value: item.value ?? '' })} width={7} />
+      <Select value={item.value ? { label: item.value, value: item.value } : null} options={valueOptions} allowCustomValue
+        isLoading={loadingValues} onOpenMenu={onOpenValues}
         onChange={(v) => onChange({ label: item.label ?? '', op: item.op ?? '=', value: v.value ?? '' })}
         onCreateOption={(v) => onChange({ label: item.label ?? '', op: item.op ?? '=', value: v })}
-        placeholder="Select value"
-        width={16}
-      />
+        placeholder="Select value" width={16} />
       <AccessoryButton aria-label="remove" icon="times" variant="secondary" onClick={onDelete} />
     </InputGroup>
   );
@@ -183,36 +182,21 @@ const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
   }, [datasource]);
 
   const visualQuery = useMemo<PromVisualQuery>(() => {
-    if (query.promqlVisualQuery) {
-      return query.promqlVisualQuery as unknown as PromVisualQuery;
-    }
+    if (query.promqlVisualQuery) { return query.promqlVisualQuery as unknown as PromVisualQuery; }
     return parseToVisual(query.promqlExpression || '');
   }, [query.promqlVisualQuery, query.promqlExpression]);
 
-  const updateQuery = useCallback(
-    (updated: PromVisualQuery) => {
-      const expr = promqlModeller.renderQuery(updated);
-      onChange({ ...query, promqlExpression: expr, promqlVisualQuery: updated as any });
-    },
-    [query, onChange]
-  );
+  const updateQuery = useCallback((updated: PromVisualQuery) => {
+    const expr = promqlModeller.renderQuery(updated);
+    onChange({ ...query, promqlExpression: expr, promqlVisualQuery: updated as any });
+  }, [query, onChange]);
 
-  const onLabelsChange = useCallback(
-    (newItems: Array<Partial<QueryBuilderLabelFilter>>) => {
-      const labels = newItems.map((item): QueryBuilderLabelFilter => ({
-        label: item.label ?? '',
-        op: item.op ?? '=',
-        value: item.value ?? '',
-      }));
-      updateQuery({ ...visualQuery, labels });
-    },
-    [visualQuery, updateQuery]
-  );
-
-  const onOperationsChange = useCallback(
-    (updatedQuery: PromVisualQuery) => { updateQuery(updatedQuery); },
-    [updateQuery]
-  );
+  const onLabelsChange = useCallback((newItems: Array<Partial<QueryBuilderLabelFilter>>) => {
+    const labels = newItems.map((item): QueryBuilderLabelFilter => ({
+      label: item.label ?? '', op: item.op ?? '=', value: item.value ?? '',
+    }));
+    updateQuery({ ...visualQuery, labels });
+  }, [visualQuery, updateQuery]);
 
   const generatedExpr = promqlModeller.renderQuery(visualQuery);
 
@@ -222,13 +206,8 @@ const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
         <EditorField label="Metric">
           <Select
             value={visualQuery.metric ? { label: visualQuery.metric, value: visualQuery.metric } : null}
-            options={metricOptions}
-            onChange={(v) => updateQuery({ ...visualQuery, metric: v?.value || '' })}
-            allowCustomValue
-            placeholder="Select metric"
-            width={25}
-            isClearable
-            isLoading={loadingMetrics}
+            options={metricOptions} onChange={(v) => updateQuery({ ...visualQuery, metric: v?.value || '' })}
+            allowCustomValue placeholder="Select metric" width={25} isClearable isLoading={loadingMetrics}
             onOpenMenu={() => {
               if (metricOptions.length === 0) {
                 setLoadingMetrics(true);
@@ -243,48 +222,49 @@ const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
           />
         </EditorField>
         <EditorField label="Label filters">
-          <EditorList
-            items={visualQuery.labels}
-            onChange={onLabelsChange}
-            renderItem={renderLabelFilter(labelNames, loadLabelValues)}
-          />
+          <EditorList items={visualQuery.labels} onChange={onLabelsChange}
+            renderItem={renderLabelFilter(labelNames, loadLabelValues)} />
         </EditorField>
       </EditorRow>
-
       <OperationsEditorRow>
-        <OperationList
-          queryModeller={promqlModeller}
-          query={visualQuery}
-          onChange={onOperationsChange as any}
-          onRunQuery={() => {}}
-          datasource={datasource as DataSourceApi}
-        />
+        <OperationList queryModeller={promqlModeller} query={visualQuery}
+          onChange={(q: PromVisualQuery) => updateQuery(q)} onRunQuery={() => {}}
+          datasource={datasource as DataSourceApi} />
       </OperationsEditorRow>
-
-      {generatedExpr && (
-        <RawQuery query={generatedExpr} language={{ grammar: promqlGrammar as any, name: 'promql' }} />
-      )}
+      {generatedExpr && <RawQuery query={generatedExpr} language={{ grammar: promqlGrammar as any, name: 'promql' }} />}
     </div>
   );
 };
 
 // ---- Code Mode ----
+const EDITOR_HEIGHT_OFFSET = 2;
 const promqlCompletionProvider = new PromQLCompletionItemProvider();
 
-const PromQLCodeEditor = ({ query, onChange }: Props) => {
+const PromQLCodeEditor = ({ query, onChange, datasource }: Props) => {
   const styles = useStyles2(getCodeStyles);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [browserVisible, setBrowserVisible] = useState(false);
 
-  const onExprChange = useCallback(
-    (expr: string) => {
-      if (expr !== query.promqlExpression) {
-        onChange({ ...query, promqlExpression: expr });
-      }
-    },
-    [query, onChange]
-  );
+  const onExprChange = useCallback((expr: string) => {
+    if (expr !== query.promqlExpression) {
+      onChange({ ...query, promqlExpression: expr });
+    }
+  }, [query, onChange]);
 
   const onEditorMount = useCallback(
     (editor: monacoType.editor.IStandaloneCodeEditor, monaco: Monaco) => {
+      // Auto-resize to content
+      const updateHeight = () => {
+        const container = containerRef.current;
+        if (container) {
+          const contentHeight = editor.getContentHeight();
+          container.style.height = `${contentHeight + EDITOR_HEIGHT_OFFSET}px`;
+          editor.layout({ width: container.clientWidth, height: contentHeight });
+        }
+      };
+      editor.onDidContentSizeChange(updateHeight);
+      updateHeight();
+
       editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
         onExprChange(editor.getValue());
       });
@@ -292,35 +272,55 @@ const PromQLCodeEditor = ({ query, onChange }: Props) => {
     [onExprChange]
   );
 
+  const onBrowserInsert = useCallback((selector: string) => {
+    onChange({ ...query, promqlExpression: selector });
+    setBrowserVisible(false);
+  }, [query, onChange]);
+
   return (
-    <div className={styles.codeEditorContainer}>
-      <CodeEditor
-        language={promqlLanguageDefinition.id}
-        value={query.promqlExpression || ''}
-        onBlur={onExprChange}
-        onSave={onExprChange}
-        showMiniMap={false}
-        showLineNumbers={false}
-        height="100px"
-        monacoOptions={{
-          wordWrap: 'on',
-          minimap: { enabled: false },
-          scrollBeyondLastLine: false,
-          overviewRulerLanes: 0,
-          folding: false,
-          lineDecorationsWidth: 8,
-          fontSize: 14,
-        }}
-        onBeforeEditorMount={(monaco: Monaco) =>
-          registerLanguage(monaco, promqlLanguageDefinition, promqlCompletionProvider)
-        }
-        onEditorDidMount={onEditorMount}
-      />
+    <div>
+      <div className={styles.row}>
+        <button type="button" className={styles.browserButton} onClick={() => setBrowserVisible(!browserVisible)}>
+          Metrics browser
+          <Icon name={browserVisible ? 'angle-down' : 'angle-right'} />
+        </button>
+        <div className={styles.editorWrapper} ref={containerRef}>
+          <CodeEditor
+            language={promqlLanguageDefinition.id}
+            value={query.promqlExpression || ''}
+            onBlur={onExprChange}
+            onSave={onExprChange}
+            showMiniMap={false}
+            showLineNumbers={false}
+            height="100%"
+            monacoOptions={{
+              wordWrap: 'on',
+              minimap: { enabled: false },
+              scrollBeyondLastLine: false,
+              overviewRulerBorder: false,
+              overviewRulerLanes: 0,
+              folding: false,
+              lineDecorationsWidth: 8,
+              fontSize: 14,
+              renderLineHighlight: 'none',
+              scrollbar: { vertical: 'hidden', verticalScrollbarSize: 8, horizontal: 'hidden', horizontalScrollbarSize: 0 },
+              padding: { top: 4, bottom: 5 },
+            }}
+            onBeforeEditorMount={(monaco: Monaco) =>
+              registerLanguage(monaco, promqlLanguageDefinition, promqlCompletionProvider)
+            }
+            onEditorDidMount={onEditorMount}
+          />
+        </div>
+      </div>
+      {browserVisible && (
+        <MetricsBrowser datasource={datasource} onInsert={onBrowserInsert} onClose={() => setBrowserVisible(false)} />
+      )}
     </div>
   );
 };
 
-// ---- Options (collapsed by default) ----
+// ---- Options ----
 const PromQLOptionsSection = ({ query, onChange }: Props) => {
   const queryType = query.promqlInstant && query.promqlRange ? 'both' : query.promqlInstant ? 'instant' : 'range';
   const onQueryTypeChange = (val: string) => {
@@ -370,7 +370,27 @@ const getMainStyles = (theme: GrafanaTheme2) => ({
 });
 
 const getCodeStyles = (theme: GrafanaTheme2) => ({
-  codeEditorContainer: css({ border: `1px solid ${theme.colors.border.medium}`, borderRadius: theme.shape.radius.default, overflow: 'hidden' }),
+  row: css({ display: 'flex', alignItems: 'stretch', gap: 0 }),
+  browserButton: css({
+    display: 'flex', alignItems: 'center', gap: theme.spacing(0.5),
+    padding: `0 ${theme.spacing(1)}`,
+    background: theme.colors.background.secondary,
+    border: `1px solid ${theme.components.input.borderColor}`,
+    borderRight: 'none',
+    borderRadius: `${theme.shape.radius.default} 0 0 ${theme.shape.radius.default}`,
+    cursor: 'pointer',
+    fontSize: theme.typography.size.sm,
+    fontWeight: theme.typography.fontWeightMedium,
+    color: theme.colors.text.secondary,
+    whiteSpace: 'nowrap',
+    '&:hover': { color: theme.colors.text.primary },
+  }),
+  editorWrapper: css({
+    flex: 1,
+    minHeight: '32px',
+    border: `1px solid ${theme.components.input.borderColor}`,
+    borderRadius: `0 ${theme.shape.radius.default} ${theme.shape.radius.default} 0`,
+  }),
 });
 
 const getBuilderStyles = (theme: GrafanaTheme2) => ({

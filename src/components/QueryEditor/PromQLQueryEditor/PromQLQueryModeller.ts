@@ -7,6 +7,8 @@ import {
   VisualQueryBinary,
 } from '@grafana/experimental';
 
+import { LabelParamEditor } from './LabelParamEditor';
+
 const AGGREGATIONS = 'Aggregations';
 const RANGE_FUNCTIONS = 'Range functions';
 const FUNCTIONS = 'Functions';
@@ -29,14 +31,14 @@ function aggDef(id: string): Def {
 }
 
 function aggByDef(id: string): Def {
-  return { id: `__${id}_by`, name: `${id} by`, params: [{ name: 'Label', type: 'string', restParam: true, optional: true }],
+  return { id: `__${id}_by`, name: `${id} by`, params: [{ name: 'Label', type: 'string', restParam: true, optional: true, editor: LabelParamEditor }],
     defaultParams: [''], category: AGGREGATIONS,
     renderer: (op, _d, inner) => { const l = op.params.filter(p => p !== '').join(', '); return l ? `${id} by(${l}) (${inner})` : `${id}(${inner})`; },
     addOperationHandler: addOp };
 }
 
 function aggWithoutDef(id: string): Def {
-  return { id: `__${id}_without`, name: `${id} without`, params: [{ name: 'Label', type: 'string', restParam: true, optional: true }],
+  return { id: `__${id}_without`, name: `${id} without`, params: [{ name: 'Label', type: 'string', restParam: true, optional: true, editor: LabelParamEditor }],
     defaultParams: [''], category: AGGREGATIONS,
     renderer: (op, _d, inner) => { const l = op.params.filter(p => p !== '').join(', '); return l ? `${id} without(${l}) (${inner})` : `${id}(${inner})`; },
     addOperationHandler: addOp };
@@ -118,12 +120,12 @@ const operationDefinitions: Def[] = [
   fnWithParamDef('round', 'To nearest', 1),
   fnWithParamDef('histogram_quantile', 'Quantile', 0.95),
   { id: 'label_replace', name: 'label_replace', category: FUNCTIONS,
-    params: [{ name: 'Dest label', type: 'string' }, { name: 'Replacement', type: 'string' }, { name: 'Source label', type: 'string' }, { name: 'Regex', type: 'string' }],
+    params: [{ name: 'Dest label', type: 'string', editor: LabelParamEditor }, { name: 'Replacement', type: 'string' }, { name: 'Source label', type: 'string', editor: LabelParamEditor }, { name: 'Regex', type: 'string' }],
     defaultParams: ['', '$1', '', '(.*)'],
     renderer: (op, _d, inner) => `label_replace(${inner}, "${op.params[0]}", "${op.params[1]}", "${op.params[2]}", "${op.params[3]}")`,
     addOperationHandler: addOp },
   { id: 'label_join', name: 'label_join', category: FUNCTIONS,
-    params: [{ name: 'Dest label', type: 'string' }, { name: 'Separator', type: 'string' }, { name: 'Source labels', type: 'string', restParam: true }],
+    params: [{ name: 'Dest label', type: 'string', editor: LabelParamEditor }, { name: 'Separator', type: 'string' }, { name: 'Source labels', type: 'string', restParam: true, editor: LabelParamEditor }],
     defaultParams: ['', ',', ''],
     renderer: (op, _d, inner) => { const srcs = op.params.slice(2).filter(p => p !== '').map(p => `"${p}"`).join(', '); return `label_join(${inner}, "${op.params[0]}", "${op.params[1]}", ${srcs})`; },
     addOperationHandler: addOp },
@@ -211,6 +213,15 @@ class PromQLQueryModeller extends QueryModellerBase {
 
   renderQuery(query: VisualQuery): string {
     const metric = query.metric || '';
+    const needsQuote = (name: string) => !/^[a-zA-Z_:][a-zA-Z0-9_:]*$/.test(name);
+    if (metric && needsQuote(metric)) {
+      // Metric names with dots/special chars must use __name__ matcher
+      const allLabels = [{ label: '__name__', op: '=', value: metric }, ...(query.labels || [])];
+      const labelStr = this.renderLabels(allLabels);
+      let result = labelStr;
+      if (!result) { return ''; }
+      return this.renderOperations(result, query.operations);
+    }
     const labels = this.renderLabels(query.labels);
     let result = metric + labels;
     if (!result) { return ''; }

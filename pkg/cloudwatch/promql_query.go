@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,12 @@ func (ds *DataSource) executePromQLQuery(ctx context.Context, req *backend.Query
 }
 
 func (ds *DataSource) runPromQLQuery(ctx context.Context, pq promQLQuery, tr backend.TimeRange) (*backend.DataResponse, error) {
+	if pq.PromqlExpression == "" {
+		return &backend.DataResponse{}, nil
+	}
+
+	pq.PromqlExpression = quoteSpecialLabelNames(pq.PromqlExpression)
+
 	region := pq.Region
 	if region == "" || region == "default" {
 		region = ds.Settings.Region
@@ -174,14 +181,17 @@ func convertPromResultToFrames(d prometheusData, pq promQLQuery) (data.Frames, e
 
 	for _, result := range d.Result {
 		labels := result.Metric
-		name := formatLegend(labels, pq.PromqlLegendFormat)
+		displayName := formatLegend(labels, pq.PromqlLegendFormat)
 
 		if d.ResultType == "matrix" {
 			timeField := data.NewFieldFromFieldType(data.FieldTypeTime, len(result.Values))
 			timeField.Name = "Time"
 			valueField := data.NewFieldFromFieldType(data.FieldTypeNullableFloat64, len(result.Values))
-			valueField.Name = name
+			valueField.Name = "Value"
 			valueField.Labels = labels
+			if displayName != "" {
+				valueField.Config = &data.FieldConfig{DisplayNameFromDS: displayName}
+			}
 
 			for i, pair := range result.Values {
 				ts, val, err := parsePromPair(pair)
@@ -192,7 +202,7 @@ func convertPromResultToFrames(d prometheusData, pq promQLQuery) (data.Frames, e
 				valueField.Set(i, val)
 			}
 
-			frame := data.NewFrame(name, timeField, valueField)
+			frame := data.NewFrame("", timeField, valueField)
 			frame.Meta = &data.FrameMeta{PreferredVisualization: data.VisTypeGraph}
 			frames = append(frames, frame)
 		} else if d.ResultType == "vector" {
@@ -205,11 +215,14 @@ func convertPromResultToFrames(d prometheusData, pq promQLQuery) (data.Frames, e
 			timeField.Set(0, time.Unix(0, int64(ts*1e9)))
 
 			valueField := data.NewFieldFromFieldType(data.FieldTypeNullableFloat64, 1)
-			valueField.Name = name
+			valueField.Name = "Value"
 			valueField.Labels = labels
+			if displayName != "" {
+				valueField.Config = &data.FieldConfig{DisplayNameFromDS: displayName}
+			}
 			valueField.Set(0, val)
 
-			frame := data.NewFrame(name, timeField, valueField)
+			frame := data.NewFrame("", timeField, valueField)
 			frames = append(frames, frame)
 		}
 	}
@@ -237,6 +250,76 @@ func parsePromPair(pair []interface{}) (float64, *float64, error) {
 		return 0, nil, fmt.Errorf("parse value %q: %w", valStr, err)
 	}
 	return ts, &val, nil
+}
+
+// quoteSpecialLabelNames finds unquoted label identifiers that contain characters
+// not allowed in standard PromQL identifiers (dots, @, etc.) and wraps them in
+// double quotes. Already-quoted strings are left untouched.
+func quoteSpecialLabelNames(expr string) string {
+	needsQuote := regexp.MustCompile(`^@?[a-zA-Z_][a-zA-Z0-9_.@/:-]*[.@/][a-zA-Z0-9_.@/:-]*$`)
+	stdIdent := regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+
+	var result strings.Builder
+	i := 0
+	for i < len(expr) {
+		c := expr[i]
+		// Skip double-quoted strings
+		if c == '"' {
+			j := i + 1
+			for j < len(expr) {
+				if expr[j] == '\\' {
+					j += 2
+					continue
+				}
+				if expr[j] == '"' {
+					j++
+					break
+				}
+				j++
+			}
+			result.WriteString(expr[i:j])
+			i = j
+			continue
+		}
+		// Skip single-quoted strings
+		if c == '\'' {
+			j := i + 1
+			for j < len(expr) && expr[j] != '\'' {
+				j++
+			}
+			if j < len(expr) {
+				j++
+			}
+			result.WriteString(expr[i:j])
+			i = j
+			continue
+		}
+		// Try to match an identifier starting with @ or letter/_
+		if c == '@' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+			j := i
+			for j < len(expr) {
+				ch := expr[j]
+				if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '@' || ch == ':' || ch == '/' || ch == '-' {
+					j++
+				} else {
+					break
+				}
+			}
+			ident := expr[i:j]
+			if !stdIdent.MatchString(ident) && needsQuote.MatchString(ident) {
+				result.WriteByte('"')
+				result.WriteString(ident)
+				result.WriteByte('"')
+			} else {
+				result.WriteString(ident)
+			}
+			i = j
+			continue
+		}
+		result.WriteByte(c)
+		i++
+	}
+	return result.String()
 }
 
 func formatLegend(labels map[string]string, legendFormat string) string {

@@ -1,4 +1,5 @@
 import { css } from '@emotion/css';
+import type * as monacoType from 'monaco-editor/esm/vs/editor/editor.api';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { DataSourceApi, GrafanaTheme2, SelectableValue } from '@grafana/data';
@@ -14,10 +15,12 @@ import {
   VisualQuery,
 } from '@grafana/experimental';
 import { AccessoryButton, EditorList, InputGroup } from '@grafana/plugin-ui';
-import { AutoSizeInput, CodeEditor, RadioButtonGroup, Select, useStyles2 } from '@grafana/ui';
-
 import { getBackendSrv } from '@grafana/runtime';
+import { AutoSizeInput, CodeEditor, Monaco, RadioButtonGroup, Select, useStyles2 } from '@grafana/ui';
 
+import promqlLanguageDefinition from '../../../language/promql/definition';
+import { PromQLCompletionItemProvider } from '../../../language/promql/completionItemProvider';
+import { registerLanguage } from '../../../language/monarch/register';
 import { CloudWatchMetricsQuery, MetricEditorMode } from '../../../types';
 import { promqlModeller } from './PromQLQueryModeller';
 
@@ -78,14 +81,15 @@ interface PromVisualQuery extends VisualQuery {
 function parseToVisual(expr: string): PromVisualQuery {
   const defaults: PromVisualQuery = { metric: '', labels: [], operations: [] };
   if (!expr) { return defaults; }
-  const m = expr.trim().match(/([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(\{[^}]*\})?/);
+  const m = expr.trim().match(/^([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(\{[^}]*\})?/);
   if (!m) { return defaults; }
   const labels: QueryBuilderLabelFilter[] = [];
   if (m[2]) {
-    const re = /([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*"([^"]*)"/g;
+    // Support both plain and quoted label names
+    const re = /(?:"([^"]+)"|([a-zA-Z_][a-zA-Z0-9_.]*))\s*(=~|!~|!=|=)\s*"([^"]*)"/g;
     let match;
     while ((match = re.exec(m[2])) !== null) {
-      labels.push({ label: match[1], op: match[2], value: match[3] });
+      labels.push({ label: match[1] || match[2], op: match[3], value: match[4] });
     }
   }
   return { metric: m[1] || '', labels, operations: [] };
@@ -265,24 +269,52 @@ const PromQLBuilder = ({ query, onChange, datasource }: Props) => {
 };
 
 // ---- Code Mode ----
+const promqlCompletionProvider = new PromQLCompletionItemProvider();
+
 const PromQLCodeEditor = ({ query, onChange }: Props) => {
   const styles = useStyles2(getCodeStyles);
+
   const onExprChange = useCallback(
-    (expr: string) => { onChange({ ...query, promqlExpression: expr }); },
+    (expr: string) => {
+      if (expr !== query.promqlExpression) {
+        onChange({ ...query, promqlExpression: expr });
+      }
+    },
     [query, onChange]
+  );
+
+  const onEditorMount = useCallback(
+    (editor: monacoType.editor.IStandaloneCodeEditor, monaco: Monaco) => {
+      editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
+        onExprChange(editor.getValue());
+      });
+    },
+    [onExprChange]
   );
 
   return (
     <div className={styles.codeEditorContainer}>
       <CodeEditor
-        language="promql"
+        language={promqlLanguageDefinition.id}
         value={query.promqlExpression || ''}
         onBlur={onExprChange}
         onSave={onExprChange}
         showMiniMap={false}
-        showLineNumbers={true}
-        height="150px"
-        monacoOptions={{ wordWrap: 'on', minimap: { enabled: false } }}
+        showLineNumbers={false}
+        height="100px"
+        monacoOptions={{
+          wordWrap: 'on',
+          minimap: { enabled: false },
+          scrollBeyondLastLine: false,
+          overviewRulerLanes: 0,
+          folding: false,
+          lineDecorationsWidth: 8,
+          fontSize: 14,
+        }}
+        onBeforeEditorMount={(monaco: Monaco) =>
+          registerLanguage(monaco, promqlLanguageDefinition, promqlCompletionProvider)
+        }
+        onEditorDidMount={onEditorMount}
       />
     </div>
   );
@@ -327,7 +359,7 @@ export const PromQLQueryEditor = ({ query, onChange, datasource }: Props) => {
   return (
     <div className={styles.wrapper}>
       {editorMode === MetricEditorMode.Builder && <PromQLBuilder query={query} onChange={onChange} datasource={datasource} />}
-      {editorMode === MetricEditorMode.Code && <PromQLCodeEditor query={query} onChange={onChange} />}
+      {editorMode === MetricEditorMode.Code && <PromQLCodeEditor query={query} onChange={onChange} datasource={datasource} />}
       <PromQLOptionsSection query={query} onChange={onChange} />
     </div>
   );

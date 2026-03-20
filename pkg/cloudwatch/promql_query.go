@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -149,11 +150,12 @@ func (ds *DataSource) runPromQLQuery(ctx context.Context, pq promQLQuery, tr bac
 }
 
 func (ds *DataSource) getPromQLEndpoint(region string) string {
-	// If a custom endpoint is configured, use it directly
 	if ds.Settings.Endpoint != "" {
 		return strings.TrimRight(ds.Settings.Endpoint, "/")
 	}
-	// Default Zeus Prometheus endpoint
+	if ep := os.Getenv("ZEUS_PROMQL_ENDPOINT"); ep != "" {
+		return strings.TrimRight(ep, "/")
+	}
 	return fmt.Sprintf("https://granite.%s.api.aws", region)
 }
 

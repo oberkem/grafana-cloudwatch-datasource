@@ -1,8 +1,8 @@
 apiVersion: 1
 
 datasources:
-  - name: CloudWatch Zeus
-    type: grafana-cloudwatch-zeus-datasource
+  - name: CloudWatch
+    type: grafana-cloudwatch-datasource
     access: proxy
     isDefault: true
     orgId: 1

@@ -153,7 +153,7 @@ func (ds *DataSource) getPromQLEndpoint(region string) string {
 	if ds.Settings.Endpoint != "" {
 		return strings.TrimRight(ds.Settings.Endpoint, "/")
 	}
-	if ep := os.Getenv("ZEUS_PROMQL_ENDPOINT"); ep != "" {
+	if ep := os.Getenv("CW_PROMQL_ENDPOINT"); ep != "" {
 		return strings.TrimRight(ep, "/")
 	}
 	return fmt.Sprintf("https://granite.%s.api.aws", region)
@@ -343,7 +343,7 @@ func formatLegend(labels map[string]string, legendFormat string) string {
 	return result
 }
 
-// handlePromAPIProxy forwards /api/v1/* resource requests to the Zeus Prometheus endpoint.
+// handlePromAPIProxy forwards /api/v1/* resource requests to the CloudWatch Prometheus endpoint.
 // Paths like /api/v1/labels, /api/v1/label/__name__/values, /api/v1/metadata are proxied
 // with SigV4 signing. Unknown or failing paths return empty valid Prometheus responses.
 func (ds *DataSource) handlePromAPIProxy(rw http.ResponseWriter, req *http.Request) {

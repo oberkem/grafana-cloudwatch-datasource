@@ -7,6 +7,7 @@ import {
   CloudWatchMetricsQuery,
   CloudWatchQuery,
   LogsMode,
+  MetricQueryType,
 } from './types';
 
 export const isCloudWatchLogsQuery = (cloudwatchQuery: CloudWatchQuery): cloudwatchQuery is CloudWatchLogsQuery =>
@@ -22,11 +23,14 @@ export const isLogsAnomaliesQuery = (
 };
 
 export const isCloudWatchMetricsQuery = (cloudwatchQuery: CloudWatchQuery): cloudwatchQuery is CloudWatchMetricsQuery =>
-  cloudwatchQuery.queryMode === 'Metrics' || !cloudwatchQuery.hasOwnProperty('queryMode'); // in early versions of this plugin, queryMode wasn't defined in a CloudWatchMetricsQuery
+  cloudwatchQuery.queryMode === 'Metrics' || !cloudwatchQuery.hasOwnProperty('queryMode');
 
 export const isCloudWatchAnnotationQuery = (
   cloudwatchQuery: CloudWatchQuery
 ): cloudwatchQuery is CloudWatchAnnotationQuery => cloudwatchQuery.queryMode === 'Annotations';
+
+export const isPromQLMetricsQuery = (query: CloudWatchMetricsQuery): boolean =>
+  query.metricQueryType === MetricQueryType.PromQL;
 
 export const isCloudWatchAnnotation = (query: unknown): query is AnnotationQuery<CloudWatchAnnotationQuery> =>
   (query as AnnotationQuery<CloudWatchAnnotationQuery>).target?.queryMode === 'Annotations';

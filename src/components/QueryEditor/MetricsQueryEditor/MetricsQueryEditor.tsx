@@ -21,6 +21,7 @@ import { MetricStatEditor } from '../../shared/MetricStatEditor';
 
 import { DynamicLabelsField } from './DynamicLabelsField';
 import { MathExpressionQueryField } from './MathExpressionQueryField';
+import { PromQLQueryEditor } from '../PromQLQueryEditor/PromQLQueryEditor';
 import { SQLBuilderEditor } from './SQLBuilderEditor';
 import { SQLCodeEditor } from './SQLCodeEditor';
 
@@ -33,6 +34,7 @@ export interface Props extends QueryEditorProps<CloudWatchDatasource, CloudWatch
 const metricEditorModes: Array<SelectableValue<MetricQueryType>> = [
   { label: 'Metric Search', value: MetricQueryType.Search },
   { label: 'Metric Insights', value: MetricQueryType.Insights },
+  { label: 'PromQL', value: MetricQueryType.PromQL },
 ];
 const editorModes = [
   { label: 'Builder', value: MetricEditorMode.Builder },
@@ -187,7 +189,15 @@ export const MetricsQueryEditor = (props: Props) => {
           )}
         </>
       )}
+      {query.metricQueryType === MetricQueryType.PromQL && (
+        <PromQLQueryEditor
+          query={query}
+          onChange={props.onChange}
+          datasource={datasource}
+        />
+      )}
       <Space v={0.5} />
+      {query.metricQueryType !== MetricQueryType.PromQL && (
       <EditorRow>
         <EditorField
           label="ID"
@@ -228,6 +238,7 @@ export const MetricsQueryEditor = (props: Props) => {
           ></DynamicLabelsField>
         </EditorField>
       </EditorRow>
+      )}
     </>
   );
 };

@@ -148,6 +148,7 @@ export class CloudWatchDatasource
         this.annotationQueryRunner.handleAnnotationQuery(annotationQueries, options, super.query.bind(this))
       );
     }
+
     // No valid targets, return the empty result to save a round trip.
     if (isEmpty(dataQueryResponses)) {
       return of({
